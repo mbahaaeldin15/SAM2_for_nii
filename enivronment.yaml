@@ -1,0 +1,17 @@
+name: SAM2
+channels:
+  - defaults
+  - conda-forge
+dependencies:
+  - python=3.9
+  - flask
+  - numpy
+  - nibabel
+  - pillow
+  - pytorch
+  - torchvision
+  - pyyaml
+  - pip
+  - pip:
+      - base64
+
