@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SAM2 Medical Video Segmentation</title>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    <style>
+        body, html {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+        body {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            background-color: #1e1e1e;
+            color: #ffffff;
+            font-family: Arial, sans-serif;
+            padding: 10px;
+            box-sizing: border-box;
+        }
+        .left-column {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: space-between;
+            height: 100%;
+        }
+        .right-column {
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
+            align-items: flex-start;
+            height: 100%;
+            overflow-y: auto;
+        }
+        canvas {
+            border: 1px solid #ffffff;
+            max-height: calc(100vh - 60px);
+            width: auto;
+            height: auto;
+        }
+        button, select, input[type="file"] {
+            margin: 2px 2px 2px 0;
+            padding: 6px 12px;
+            background-color: rgba(36, 91, 111, 1);
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            width: auto;
+            font-size: 0.9em;
+        }
+        button:hover, select:hover {
+            background-color: rgba(36, 91, 111, 0.8);
+        }
+        input[type="file"] {
+            background-color: rgba(36, 91, 111, 0.8);
+            padding: 4px 8px;
+        }
+        input[type="file"]:hover {
+            background-color: rgba(36, 91, 111, 1);
+        }
+        #frameSlider {
+            width: 100%;
+            margin: 5px 0;
+        }
+        #feedbackBox {
+            margin-top: 5px;
+            width: 100%;
+            flex-grow: 1;
+            border: 1px solid #ccc;
+            overflow-y: auto;
+            font-family: monospace;
+            background-color: #2c2c2c;
+            padding: 5px;
+            box-sizing: border-box;
+            font-size: 0.9em;
+        }
+        h1 {
+            color: rgba(36, 91, 111, 1);
+            margin: 0 0 5px 0;
+            font-size: 1.5em;
+        }
+        h2 {
+            color: rgba(36, 91, 111, 1);
+            margin: 5px 0 2px 0;
+            font-size: 1.1em;
+        }
+        p {
+            margin: 0 0 5px 0;
+            font-size: 0.9em;
+        }
+        a {
+            color: rgba(36, 91, 111, 1);
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        .button-group {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="left-column">
+        <canvas id="imageCanvas"></canvas>
+        <input type="range" id="frameSlider" min="0" max="0" value="0">
+    </div>
+    <div class="right-column">
+        <h1>Segment Anything 2 Video Segmentor</h1>
+
+        <p>Logged in as: {{ session['username'] }} | <a href="{{ url_for('logout') }}">Logout</a></p>
+
+        <h2>Data</h2>
+
+        <div class="button-group">
+            <input type="file" id="fileInput" accept=".nii.gz">
+            <button onclick="uploadFile()">Reload Selected_File.nii.gz</button>
+            <button onclick="uploadExample()">Load Example.nii.gz</button>
+        <label>
+            <input type="checkbox" id="imageWithColor" checked> Show color
+        </label>
+        <label>
+            <input type="checkbox" id="imageWithPoints" checked> Show points
+        </label>
+             
+        </div>
+
+        <div class="button-group">
+            <label>Normalization:</label>
+            <select id="normalizationSelect">
+                <option value="zscore">MRI (z-score)</option>
+                <option value="ct_clip">CT (clip [-400, 600] HU)</option>
+                <option value="custom">Custom window</option>
+                <option value="none">None</option>
+            </select>
+            <label>Min: <input type="number" id="customMin" value="-3"></label>
+            <label>Max: <input type="number" id="customMax" value="3"></label>
+        </div>
+  
+        <h2>Segmentation</h2>
+        <div class="button-group">
+            <select id="objIdSelect">
+                <option value="1">Select object 1</option>
+                <option value="2">Select object 2</option>
+                <option value="3">Select object 3</option>
+                <option value="4">Select object 4</option>
+                <option value="5">Select object 5</option>
+                <option value="6">Select object 6</option>
+                <option value="7">Select object 7</option>
+                <option value="8">Select object 8</option>
+                <option value="9">Select object 9</option>
+                <option value="10">Select object 10</option>
+            </select>
+            <button onclick="propagateInVideo()">Propagate in video</button>
+            <button onclick="downloadSegmentation()">Download Segmentation</button>
+        </div>
+        <div id="feedbackBox"></div>
+    </div>
+
+    <script>
+
+
+        // --------- GLOBAL VARS ---------
+        let currentFrame = 0;
+        let lastMouseX = 0;
+        let lastMouseY = 0;
+        let totalFrames = 0;
+        let file = null;
+        let filename = null;
+        const fileInput = document.getElementById('fileInput');
+        const canvas = document.getElementById('imageCanvas');
+        const ctx = canvas.getContext('2d');
+        const slider = document.getElementById('frameSlider');
+        const objIdSelect = document.getElementById('objIdSelect');
+        const feedbackBox = document.getElementById('feedbackBox');
+        const imageWithColorCheckbox = document.getElementById('imageWithColor');
+        const imageWithPointsCheckbox = document.getElementById('imageWithPoints');
+        const normalizationSelect = document.getElementById('normalizationSelect');
+        const customMinBox = document.getElementById('customMin');
+        const customMaxBox = document.getElementById('customMax');
+        
+        let originalWidth, originalHeight;
+        
+        
+        // --------- FUNCTIONS ---------
+        
+        function resizeCanvas() {
+            const canvas = document.getElementById('imageCanvas');
+            const leftColumn = document.querySelector('.left-column');
+            const maxHeight = leftColumn.clientHeight - document.getElementById('frameSlider').offsetHeight - 10; // 10px for margins
+            const maxWidth = leftColumn.clientWidth;
+            
+            const aspectRatio = 1; // Assuming a square canvas, adjust if needed
+            
+            let newWidth = maxWidth;
+            let newHeight = newWidth / aspectRatio;
+            
+            if (newHeight > maxHeight) {
+                newHeight = maxHeight;
+                newWidth = newHeight * aspectRatio;
+            }
+            
+            canvas.width = newWidth;
+            canvas.height = newHeight;
+            
+            // Redraw the canvas content here if needed
+        }
+
+        
+        async function uploadFile() {
+            if (filename) {
+                try {
+                    addFeedback(`Uploading file: ${filename}`);
+                    const response = await axios.post('/upload', getFormdataForUpload());
+                    handleUploadResponse(response);
+                } catch (error) {
+                    addFeedback(`Error uploading file: ${error.message}`);
+                }
+            } else {
+                addFeedback('Please select a file to upload');
+            }
+        }
+
+        async function uploadExample() {
+            try {
+                addFeedback("Uploading example.nii.gz...");
+                const response = await axios.post('/upload_example', getFormdataForUpload());
+                filename = "example.nii.gz"
+                handleUploadResponse(response);
+            } catch (error) {
+                addFeedback(`Error uploading example data: ${error.message}`);
+            }
+        }
+
+        function handleUploadResponse(response) {
+            if (response.data.success) {
+                totalFrames = response.data.num_frames;
+                slider.max = totalFrames - 1;
+                slider.value = 0;
+                currentFrame = 0;
+                addFeedback(`File uploaded successfully. Total frames: ${totalFrames}`);
+                loadFrame(0);
+            } else {
+                addFeedback(`Error uploading file: ${response.data.error}`);
+            }
+        }
+
+        
+        function addFeedback(message) {
+            const timestamp = new Date().toLocaleTimeString();
+            feedbackBox.innerHTML += `[${timestamp}] ${message}<br>`;
+            feedbackBox.scrollTop = feedbackBox.scrollHeight;
+        }
+
+        async function propagateInVideo() {
+            try {
+                addFeedback("Propagating in video...");
+                const response = await axios.post('/propagate_in_video');
+                addFeedback("Video propagation completed.");
+                loadFrame(currentFrame);
+            } catch (error) {
+                addFeedback(`Error propagateInVideo(): ${error.message}`);
+            }
+        }
+        
+        async function loadFrame(frameIdx) {
+            try {
+                currentFrameIdx = frameIdx; // Update the current frame index
+                const obj_id = parseInt(objIdSelect.value);
+                const imageWithColor = imageWithColorCheckbox.checked ? 1 : 0;
+                const imageWithPoints = imageWithPointsCheckbox.checked ? 1 : 0;
+                const response = await axios.get(`/get_frame/${frameIdx}/${obj_id}/${imageWithColor}/${imageWithPoints}`);
+                const img = new Image();
+                img.onload = () => {
+                    originalWidth = img.width;
+                    originalHeight = img.height;
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                };
+                img.src = 'data:image/jpeg;base64,' + response.data.frame;
+            } catch (error) {
+                addFeedback(`Error loading frame: ${error.message}`);
+            }
+        }
+        
+        function downloadSegmentation() {
+            addFeedback("Segmentation download triggered.");
+            window.open('/download_segmentation');
+        }
+        
+        function getFormdataForUpload() {
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('normalization', normalizationSelect.value);
+            formData.append('customMin', customMinBox.value);
+            formData.append('customMax', customMaxBox.value);
+            return formData;
+        }
+        
+        // --------- EVENT LISTENERS  ---------
+        
+        window.addEventListener('load', resizeCanvas);
+        window.addEventListener('resize', resizeCanvas);
+        
+        fileInput.addEventListener('change', async (event) => {
+            file = event.target.files[0];
+            filename = file.name;
+            try {
+                addFeedback(`Uploading file: ${filename}`);
+                const response = await axios.post('/upload', getFormdataForUpload());
+                if (response.data.success) {
+                    totalFrames = response.data.num_frames;
+                    slider.max = totalFrames - 1;
+                    slider.value = 0;
+                    currentFrame = 0;
+                    addFeedback(`File uploaded successfully. Total frames: ${totalFrames}`);
+                    loadFrame(0);
+                }
+            } catch (error) {
+                addFeedback(`Error uploading file: ${error.message}`);
+            }
+        });
+ 
+        objIdSelect.addEventListener('change', async (event) => {
+            await loadFrame(currentFrame);
+            addFeedback(`Object ID changed to ${event.target.value}. Refreshing frame ${currentFrame}.`);
+        });
+        
+        imageWithColorCheckbox.addEventListener('change', function() {
+            loadFrame(currentFrameIdx);
+        });
+        
+        imageWithPointsCheckbox.addEventListener('change', function() {
+            loadFrame(currentFrameIdx);
+        });  
+        
+        normalizationSelect.addEventListener('change', function() {
+            loadFrame(currentFrameIdx);
+        });
+        
+        customMinBox.addEventListener('change', function() {
+            loadFrame(currentFrameIdx);
+        });
+        
+        customMaxBox.addEventListener('change', function() {
+            loadFrame(currentFrameIdx);
+        });
+
+    
+        slider.addEventListener('input', (event) => {
+            currentFrame = parseInt(event.target.value);
+            loadFrame(currentFrame);
+        });
+    
+        canvas.addEventListener('click', async (event) => {
+          
+            if (filename) {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = originalWidth / rect.width;
+                const scaleY = originalHeight / rect.height;
+                const x = (event.clientX - rect.left) * scaleX;
+                const y = (event.clientY - rect.top) * scaleY;
+                const obj_id = parseInt(objIdSelect.value);
+                try {
+                    addFeedback(`Adding positive click at (${Math.round(x)}, ${Math.round(y)}) at frame ${currentFrame} for object ${obj_id}`);
+                    await axios.post('/click', { frame: currentFrame, x, y, type: 'positive', obj_id: obj_id });
+                    await axios.post('/run_segmentation', { frame: currentFrame });
+                    loadFrame(currentFrame);
+                } catch (error) {
+                    addFeedback(`Error adding negative click: ${error.message}`);
+                }
+            }
+        });
+    
+        canvas.addEventListener('mousedown', async (event) => {
+            if (event.button === 1) {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = originalWidth / rect.width;
+                const scaleY = originalHeight / rect.height;
+                const x = (event.clientX - rect.left) * scaleX;
+                const y = (event.clientY - rect.top) * scaleY;
+                const obj_id = parseInt(objIdSelect.value);
+                try {
+                    addFeedback(`Adding negative click at (${Math.round(x)}, ${Math.round(y)}) at frame ${currentFrame} for object ${obj_id}`);
+                    await axios.post('/click', { frame: currentFrame, x, y, type: 'negative', obj_id: obj_id });
+                    await axios.post('/run_segmentation', { frame: currentFrame });
+                    loadFrame(currentFrame);
+                } catch (error) {
+                    addFeedback(`Error adding postiive click: ${error.message}`);
+                }
+            }
+        });
+        
+        document.addEventListener('keydown', async (event) => {
+            if (event.key === 'Backspace') {
+                event.preventDefault(); // Prevent the browser from navigating back
+                if (filename) {
+                    const rect = canvas.getBoundingClientRect();
+                    const scaleX = originalWidth / rect.width;
+                    const scaleY = originalHeight / rect.height;
+                    const x = lastMouseX;
+                    const y = lastMouseY;
+                    const obj_id = parseInt(objIdSelect.value);
+                    try {
+                        addFeedback(`Removing click at (${Math.round(x)}, ${Math.round(y)}) at frame ${currentFrame} for object ${obj_id}`);
+                        await axios.post('/remove_click', { frame: currentFrame, x, y, obj_id: obj_id });
+                        await axios.post('/run_segmentation', { frame: currentFrame });
+                        loadFrame(currentFrame);
+                    } catch (error) {
+                        addFeedback(`Error removing click: ${error.message}`);
+                    }
+                }
+            }
+        });
+
+        // Add a mousemove event listener to update the last known mouse position
+        canvas.addEventListener('mousemove', (event) => {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = originalWidth / rect.width;
+            const scaleY = originalHeight / rect.height;
+            lastMouseX = (event.clientX - rect.left) * scaleX;
+            lastMouseY = (event.clientY - rect.top) * scaleY;
+        });
+        
+        canvas.addEventListener('wheel', (event) => {
+            event.preventDefault();
+            const delta = Math.sign(event.deltaY);
+            currentFrame = Math.max(0, Math.min(totalFrames - 1, currentFrame + delta));
+            slider.value = currentFrame;
+            loadFrame(currentFrame);
+        });
+        
+    </script>
+
+</body>
+</html>
